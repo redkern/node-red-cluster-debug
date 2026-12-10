@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.0-alpha.2
+
+- Wake the master debug stream reader during shutdown so runtime cleanup completes reliably.
+
 ## 1.0.0-alpha.1
 
 - Add opt-in master/worker runtime configuration.
