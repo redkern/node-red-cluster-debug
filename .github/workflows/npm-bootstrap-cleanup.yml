@@ -1,0 +1,38 @@
+name: npm bootstrap cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type REMOVE_BOOTSTRAP_LATEST to remove the placeholder latest tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'REMOVE_BOOTSTRAP_LATEST'
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Remove latest only when it points to the placeholder
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: |
+          test -n "$NODE_AUTH_TOKEN" || { echo "NPM_BOOTSTRAP_TOKEN is not configured" >&2; exit 1; }
+          TAGS="$(npm view @redkern/node-red-cluster-debug dist-tags --json)"
+          LATEST="$(node -e 'const tags = JSON.parse(process.argv[1]); process.stdout.write(tags.latest || "")' "$TAGS")"
+          if [ "$LATEST" = "0.0.0" ]; then
+            npm dist-tag rm @redkern/node-red-cluster-debug latest
+          elif [ -n "$LATEST" ]; then
+            echo "latest points to $LATEST, refusing to remove it" >&2
+            exit 1
+          fi
+          TAGS="$(npm view @redkern/node-red-cluster-debug dist-tags --json)"
+          node -e 'const tags = JSON.parse(process.argv[1]); if (tags.latest || tags.bootstrap !== "0.0.0") process.exit(1)' "$TAGS"
