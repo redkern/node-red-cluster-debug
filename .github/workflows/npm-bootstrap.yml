@@ -1,0 +1,59 @@
+name: npm bootstrap
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type PUBLISH_0.0.0 to publish the temporary placeholder
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'PUBLISH_0.0.0'
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Create temporary placeholder
+        run: |
+          mkdir "$RUNNER_TEMP/bootstrap"
+          cat > "$RUNNER_TEMP/bootstrap/package.json" <<'EOF'
+          {
+            "name": "@redkern/node-red-cluster-debug",
+            "version": "0.0.0",
+            "description": "Temporary placeholder for npm trusted publishing setup",
+            "license": "Apache-2.0",
+            "repository": {
+              "type": "git",
+              "url": "https://github.com/redkern/node-red-cluster-debug.git"
+            }
+          }
+          EOF
+          cat > "$RUNNER_TEMP/bootstrap/README.md" <<'EOF'
+          Temporary placeholder. Do not install or use this version.
+          EOF
+      - name: Publish placeholder
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: |
+          test -n "$NODE_AUTH_TOKEN" || { echo "NPM_BOOTSTRAP_TOKEN is not configured" >&2; exit 1; }
+          npm publish "$RUNNER_TEMP/bootstrap" --access public --tag bootstrap
+      - name: Verify published version
+        run: |
+          for attempt in $(seq 1 24); do
+            if [ "$(npm view @redkern/node-red-cluster-debug@0.0.0 version 2>/dev/null)" = "0.0.0" ] &&
+               [ "$(npm view @redkern/node-red-cluster-debug dist-tags.bootstrap 2>/dev/null)" = "0.0.0" ]; then
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "Bootstrap version or dist-tag did not become visible" >&2
+          exit 1
