@@ -315,8 +315,8 @@ async function runCluster(encrypted) {
     if (encrypted) assert.doesNotMatch(statusRecord, /REDACTED/);
     assert.ok(await redis.pttl(keys.status('worker1')) > 0);
     for (const [port, payload] of [
-      [masterPort, { error: 'local-error' }],
-      [workerPorts[0], { warn: 'token=private-log', caught: 'caught-only' }]
+      [masterPort, { error: 'local-error', caught: 'master caught token=private-master' }],
+      [workerPorts[0], { warn: 'token=private-log', caught: 'worker caught token=private-worker' }]
     ]) {
       const result = await fetch(`http://127.0.0.1:${port}/test-log`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)
@@ -331,9 +331,17 @@ async function runCluster(encrypted) {
     }, 5000);
     assert.ok(logSnapshot.logs.some((entry) => entry.id === 'logs1' && entry.pod === 'master' &&
       entry.level === 'error' && entry.text === 'local-error'));
-    assert.equal(logSnapshot.logs.some((entry) => ['not-viewed-log', 'caught-only'].includes(entry.text)), false);
+    for (const [pod, text] of [
+      ['master', 'master caught token=[REDACTED]'],
+      ['worker1', 'worker caught token=[REDACTED]']
+    ]) {
+      assert.equal(logSnapshot.logs.filter((entry) =>
+       entry.id === 'logs1' && entry.pod === pod && entry.level === 'error' && entry.text === text
+      ).length, 1);
+    }
+    assert.equal(logSnapshot.logs.some((entry) => entry.text === 'not-viewed-log'), false);
     const logRecord = await redis.get(keys.logs('worker1'));
-    assert.doesNotMatch(logRecord, /private-log/);
+    assert.doesNotMatch(logRecord, /private-(?:log|master|worker)/);
     if (encrypted) assert.doesNotMatch(logRecord, /REDACTED/);
     assert.ok(await redis.pttl(keys.logs('worker1')) > 0);
     const oldLease = await redis.get(keys.viewers);

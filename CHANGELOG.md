@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0-alpha.3
+
+- Capture errors handled by Catch nodes from their validated error envelope without reading the message payload.
+- Preserve secret redaction for Catch error text on the master and workers.
+
 ## 1.0.0-alpha.2
 
 - Wake the master debug stream reader during shutdown so runtime cleanup completes reliably.

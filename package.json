@@ -1,6 +1,6 @@
 {
   "name": "@redkern/node-red-cluster-debug",
-  "version": "1.0.0-alpha.2",
+  "version": "1.0.0-alpha.3",
   "description": "Cluster-wide Node-RED debug relay for Redis-backed deployments",
   "author": "redkern",
   "license": "Apache-2.0",

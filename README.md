@@ -53,8 +53,8 @@ navigation to nodes present in the editor. Each pod retains up to 1,000 entries 
 oldest entries are evicted with a warning. A non-text log value is omitted rather than traversed. Log entries are
 redacted and optionally encrypted in Redis. The snapshot returns at most the newest 5,000 entries across online pods and
 indicates when it has been truncated. Text may still contain personal or sensitive data. Anyone with
-`redkern.cdbg.read` can read it. Node-RED does not send an error handled by a Catch node to its log handler, so this
-view cannot show every `node.error(err, msg)`; CDB-SRC-3 remains a stable-release blocker.
+`redkern.cdbg.read` can read it. Errors handled by Catch nodes are observed from Node-RED's receive hook using only the
+Catch error envelope's source ID and message; the plugin does not inspect the original message payload.
 
 Prometheus metrics are planned for beta.1 as set out in [the specification](./docs/spec.md).
 

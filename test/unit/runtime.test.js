@@ -3,7 +3,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { start, startMaster, startWorker, ACTIVE_SCRIPT, ACTIVE_READ_SCRIPT, parseStreamRecord, getFlowConfig, getSoftLimit } = require('../../lib/runtime.js');
+const {
+  start, startMaster, startWorker, ACTIVE_SCRIPT, ACTIVE_READ_SCRIPT, parseStreamRecord, getFlowConfig,
+  getSoftLimit, installCatchErrorHook
+} = require('../../lib/runtime.js');
+const { LogCache } = require('../../lib/logs.js');
 
 test('CDB-MNY-9 warns only above either limit and ranks at most three active nodes', () => {
   const nodes = [
@@ -38,6 +42,41 @@ function makeRED(settings = {}) {
   };
   return { RED, logs, hooks };
 }
+
+test('Catch errors observe only validated error metadata while a viewer is present', () => {
+  const { RED, logs, hooks } = makeRED();
+  const cache = new LogCache();
+  let viewer = true;
+  const remove = installCatchErrorHook(RED, cache, () => viewer, {
+    warn(message) { logs.push(['warn', message]); }
+  });
+  let payloadReads = 0;
+  const errorMessage = {
+    _msgid: 'message-1',
+    get payload() { payloadReads++; throw new Error('payload must not be read'); },
+    error: { message: 'caught failure', source: { id: 'source-node', count: 1 } }
+  };
+  const catchEvent = () => ({
+    destination: { node: { type: 'catch' } },
+    msg: errorMessage
+  });
+  const handler = hooks.get('onReceive.redkern-cdbg-catch');
+
+  handler(catchEvent());
+  handler(catchEvent());
+  assert.equal(cache.values().length, 1);
+  assert.deepEqual(cache.values()[0], {
+    id: 'source-node', level: 'error', timestamp: cache.values()[0].timestamp, text: 'caught failure'
+  });
+  assert.equal(payloadReads, 0);
+
+  handler({ destination: { node: { type: 'function' } }, msg: errorMessage });
+  viewer = false;
+  handler(catchEvent());
+  assert.equal(cache.values().length, 1);
+  remove();
+  assert.equal(hooks.has('onReceive.redkern-cdbg-catch'), false);
+});
 
 test('CDB-CFG-0 disabled plugin creates no Redis clients or hooks', () => {
   const { RED, logs, hooks } = makeRED();
