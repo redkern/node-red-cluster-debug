@@ -1,0 +1,621 @@
+<style>
+.redkern-cdbg { height: 100%; display: flex; flex-direction: column; }
+.redkern-cdbg-head { display: flex; align-items: center; gap: 6px; padding: 6px; border-top: 3px solid #6aa9d8; background: var(--red-ui-secondary-background); }
+.redkern-cdbg-head b { flex: 1; }
+.redkern-cdbg-body { flex: 1; overflow: auto; padding: 6px; }
+.redkern-cdbg-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 7px 3px; border-bottom: 1px solid var(--red-ui-secondary-border-color); }
+.redkern-cdbg-pod { overflow-wrap: anywhere; font-weight: 600; }
+.redkern-cdbg-meta { grid-column: 1 / -1; color: var(--red-ui-secondary-text-color); font-size: .88em; }
+.redkern-cdbg-state { font-size: .88em; }
+.redkern-cdbg-state.lost { color: var(--red-ui-text-color-error); }
+.redkern-cdbg-message { padding: 8px; color: var(--red-ui-secondary-text-color); }
+.redkern-cdbg-modes { display: flex; gap: 4px; padding: 6px; }
+.redkern-cdbg-soft-limit { padding: 6px; background: #f7d96b; color: #111; }
+.redkern-cdbg-auto-off-warning { padding: 6px; background: #f7d96b; color: #111; }
+.redkern-cdbg-group { border-bottom: 1px solid var(--red-ui-secondary-border-color); padding: 6px 0; }
+.redkern-cdbg-group-toggle { width: 100%; text-align: left; overflow-wrap: anywhere; }
+.redkern-cdbg-entry { padding: 4px; border-top: 1px solid var(--red-ui-secondary-border-color); }
+.redkern-cdbg-entry pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 2px 0; }
+.redkern-cdbg-badge { cursor: pointer; }
+.redkern-cdbg-badge text { fill: #111; font-size: 9px; font-weight: bold; pointer-events: none; }
+.redkern-cdbg-badge:focus { outline: none; }
+.redkern-cdbg-badge:focus rect { stroke: #111; stroke-width: 2; }
+</style>
+
+<script type="text/javascript">
+(function () {
+    "use strict";
+    const NS = "@redkern/node-red-cluster-debug/redkern-cluster-debug:";
+    const SNAPSHOT_URL = "redkern/cdbg/snapshot";
+    const VIEWER_URL = "redkern/cdbg/viewers";
+
+    function t(key, args) {
+        return RED._(NS + "sidebar." + key, args);
+    }
+
+    RED.plugins.registerPlugin("redkern-cluster-debug", {
+        type: "redkern-cluster-debug",
+        onadd: function () {
+            const content = $('<div class="redkern-cdbg"></div>');
+            const head = $('<div class="redkern-cdbg-head"></div>').appendTo(content);
+            $("<b></b>").text(t("label")).appendTo(head);
+            const refresh = $('<button type="button" class="red-ui-button red-ui-button-small"></button>')
+                .attr("title", t("refresh"))
+                .append($('<i class="fa fa-refresh"></i>'))
+                .appendTo(head);
+            const modes = $('<div class="redkern-cdbg-modes"></div>').appendTo(content);
+            const podButton = $('<button type="button" class="red-ui-button red-ui-button-small"></button>')
+                .text(t("byPod")).appendTo(modes);
+            const nodeButton = $('<button type="button" class="red-ui-button red-ui-button-small"></button>')
+                .text(t("byNode")).appendTo(modes);
+            const statusButton = $('<button type="button" class="red-ui-button redkern-cdbg-status-mode"></button>')
+                .text(t("statuses")).appendTo(modes);
+            const logButton = $('<button type="button" class="red-ui-button redkern-cdbg-log-mode"></button>')
+                .text(t("logs")).appendTo(modes);
+            const clearFilter = $('<button type="button" class="red-ui-button redkern-cdbg-filter-clear"></button>')
+                .text(t("allNodes")).appendTo(modes).hide();
+            const disableAll = $('<button type="button" class="red-ui-button redkern-cdbg-disable-all"></button>')
+                .text(t("disableAll")).appendTo(modes).hide();
+            const softWarning = $('<div class="redkern-cdbg-soft-limit" role="status"></div>').appendTo(content).hide();
+            const softMessage = $("<span></span>").appendTo(softWarning);
+            const disableNoisiest = $('<button type="button" class="red-ui-button redkern-cdbg-disable-noisiest"></button>')
+                .text(t("disableNoisiest")).appendTo(softWarning);
+            const autoOffWarning = $('<div class="redkern-cdbg-auto-off-warning" role="status"></div>')
+                .text(t("autoOffUnavailable")).appendTo(content).hide();
+            const body = $('<div class="redkern-cdbg-body"></div>').appendTo(content);
+            const groups = new Map();
+            const expanded = new Set();
+            const nodeRows = new Map();
+            const badges = new Map();
+            let snapshot;
+            let activeNodes = new Map();
+            let mode = "pod";
+            let logPodFilter = "";
+            let logEntries;
+            let logNotice;
+            let selectedNodeId;
+            let renderedMode;
+            let renderedNodeIds = [];
+            let active = true;
+            let heartbeatTimer;
+            let refreshTimer;
+            let renderTimer;
+            let pendingRefreshTimer;
+            let loading = false;
+            let reloadRequested = false;
+            let viewerWarningShown = false;
+            let disablePending = false;
+
+            RED.sidebar.addTab({
+                id: "redkern-cluster-debug",
+                label: t("label"),
+                name: t("label"),
+                iconClass: "fa fa-sitemap",
+                content: content,
+                enableOnEdit: true
+            });
+
+            function badgeData(node) {
+                const item = activeNodes.get(node.id);
+                if (!item) return null;
+                const count = item.messagesPerMinute;
+                const level = count >= snapshot.heat[1] ? 2 : count >= snapshot.heat[0] ? 1 : 0;
+                return { item: item, count: count, level: level, key: item.name + "\0" + count + "\0" + level };
+            }
+
+            function updateBadge(node, badge) {
+                const data = badgeData(node);
+                if (!data || badge.key === data.key) return;
+                badge.key = data.key;
+                const label = ["○", "▲", "!"][data.level] + " " + data.count;
+                badge.background.setAttribute("width", String(9 + label.length * 7));
+                badge.background.setAttribute("fill", ["#a9d8b8", "#f7d96b", "#f19a87"][data.level]);
+                badge.text.textContent = label;
+                badge.element.setAttribute("aria-label", t("badgeLabel", { name: data.item.name, count: data.count }));
+            }
+
+            function syncBadges() {
+                badges.forEach(function (badge, id) {
+                    if (!badge.element.isConnected) badges.delete(id);
+                    else updateBadge(badge.node, badge);
+                });
+            }
+
+            RED.view.annotations.register("redkern-cdbg-heat", {
+                type: "badge",
+                class: "redkern-cdbg-annotation",
+                filter: function (node) { return node.type === "debug"; },
+                show: function (node) { return Boolean(badgeData(node)); },
+                element: function (node) {
+                    const svg = "http://www.w3.org/2000/svg";
+                    const badge = document.createElementNS(svg, "g");
+                    badge.setAttribute("class", "redkern-cdbg-badge");
+                    const background = document.createElementNS(svg, "rect");
+                    background.setAttribute("height", "13");
+                    background.setAttribute("rx", "3");
+                    badge.appendChild(background);
+                    const text = document.createElementNS(svg, "text");
+                    text.setAttribute("x", "4");
+                    text.setAttribute("y", "10");
+                    badge.appendChild(text);
+                    badge.setAttribute("tabindex", "0");
+                    badge.setAttribute("role", "button");
+                    function open(event) {
+                        if (event.type === "keydown" && event.key !== "Enter" && event.key !== " ") return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        selectedNodeId = node.id;
+                        mode = "node";
+                        RED.sidebar.show("redkern-cluster-debug");
+                        render();
+                    }
+                    badge.addEventListener("mousedown", function (event) { event.stopPropagation(); });
+                    badge.addEventListener("mouseup", function (event) { event.stopPropagation(); });
+                    badge.addEventListener("click", open);
+                    badge.addEventListener("keydown", open);
+                    const item = { node: node, element: badge, background: background, text: text };
+                    badges.set(node.id, item);
+                    updateBadge(node, item);
+                    return badge;
+                }
+            });
+
+            function showMessage(message) {
+                body.empty();
+                nodeRows.clear();
+                renderedMode = undefined;
+                $('<div class="redkern-cdbg-message" role="status"></div>').text(message).appendTo(body);
+            }
+
+            function postViewer() {
+                if (!active) return;
+                $.ajax({
+                    url: VIEWER_URL,
+                    method: "POST",
+                    contentType: "application/json",
+                    data: "{}"
+                }).done(function () {
+                    viewerWarningShown = false;
+                }).fail(function () {
+                    if (viewerWarningShown) return;
+                    viewerWarningShown = true;
+                    RED.notify(t("heartbeatFailed"), "warning");
+                });
+            }
+
+            function renderPods(snapshot) {
+                body.empty();
+                nodeRows.clear();
+                renderedMode = "pod";
+                const pods = Array.isArray(snapshot.pods) ? snapshot.pods : [];
+                if (!pods.length) {
+                    showMessage(t("noPods"));
+                    return;
+                }
+                pods.forEach(function (pod) {
+                    const row = $('<div class="redkern-cdbg-row"></div>').appendTo(body);
+                    $('<div class="redkern-cdbg-pod"></div>').text(pod.pod || t("unknownPod")).appendTo(row);
+                    $('<div class="redkern-cdbg-state"></div>')
+                        .toggleClass("lost", pod.state === "lost")
+                        .text(pod.state === "lost" ? t("lost") : t("online"))
+                        .appendTo(row);
+                    const age = Math.max(0, Math.floor((Date.now() - Number(pod.lastSeen || pod.at || 0)) / 1000));
+                    const flowState = pod.flowComparisonKnown === false ? t("flowsUnknown") :
+                        pod.flowsDiffer ? t("flowsDiffer") : t("flowsMatch");
+                    $('<div class="redkern-cdbg-meta"></div>')
+                        .text(t("podInfo", {
+                            role: pod.role || t("unknown"),
+                            age: age,
+                            flows: flowState,
+                            published: Number(pod.published) || 0,
+                            dropped: Number(pod.dropped) || 0,
+                            version: pod.nodeRedVersion || t("unknown")
+                        }))
+                        .appendTo(row);
+                });
+            }
+
+            function renderNodes(snapshot) {
+                const visibleNodes = snapshot.debugNodes.filter(function (node) {
+                    return !selectedNodeId || node.id === selectedNodeId;
+                });
+                const ids = visibleNodes.map(function (node) { return node.id; });
+                if (renderedMode !== "node" || ids.length !== renderedNodeIds.length ||
+                    ids.some(function (id, index) { return id !== renderedNodeIds[index]; })) {
+                    body.empty();
+                    nodeRows.clear();
+                    renderedNodeIds = ids;
+                    renderedMode = "node";
+                }
+                if (!visibleNodes.length) {
+                    if (!nodeRows.has("")) {
+                        showMessage(t("noNodes"));
+                        renderedMode = "node";
+                        nodeRows.set("", {});
+                    }
+                    return;
+                }
+                visibleNodes.forEach(function (node) {
+                    const group = groups.get(node.id);
+                    const isExpanded = expanded.has(node.id);
+                    let row = nodeRows.get(node.id);
+                    if (!row) {
+                        const container = $('<div class="redkern-cdbg-group"></div>').appendTo(body);
+                        const button = $('<button type="button" class="red-ui-button redkern-cdbg-group-toggle"></button>')
+                            .on("click", function () {
+                                if (expanded.has(node.id)) expanded.delete(node.id);
+                                else expanded.add(node.id);
+                                render();
+                            })
+                            .appendTo(container);
+                        row = { button: button, entries: $("<div></div>").appendTo(container) };
+                        nodeRows.set(node.id, row);
+                    }
+                    const label = (isExpanded ? "▾ " : "▸ ") + node.name + " · " +
+                        t("messagesPerMinute", { count: node.messagesPerMinute });
+                    if (row.label !== label) {
+                        row.button.attr("aria-expanded", String(isExpanded)).text(label);
+                        row.label = label;
+                    }
+                    if (row.group !== group || row.version !== group?.version || row.expanded !== isExpanded) {
+                        row.entries.empty();
+                        const messages = group ? group.messages.slice(-(isExpanded ? 100 : 5)).reverse() : [];
+                        if (!messages.length) {
+                            $('<div class="redkern-cdbg-message"></div>').text(t("noMessages")).appendTo(row.entries);
+                        }
+                        messages.forEach(function (message) {
+                            const entry = $('<div class="redkern-cdbg-entry"></div>').appendTo(row.entries);
+                            $('<div class="redkern-cdbg-meta"></div>').text(message.pod).appendTo(entry);
+                            $("<pre></pre>").text(message.value).appendTo(entry);
+                        });
+                        row.group = group;
+                        row.version = group?.version;
+                        row.expanded = isExpanded;
+                    }
+                });
+            }
+
+            function renderStatuses(snapshot) {
+                body.empty();
+                nodeRows.clear();
+                renderedMode = "status";
+                const selection = RED.view.selection();
+                const selected = selection.nodes?.length === 1 ? selection.nodes[0] : null;
+                const statuses = snapshot.nodeStatuses;
+                const byNode = new Map();
+                statuses.forEach(function (entry) {
+                    const node = RED.nodes.node(entry.id);
+                    if (!node || (selected ? node.id !== selected.id : node.z !== RED.workspaces.active())) return;
+                    const group = byNode.get(entry.id) || { node: node, statuses: [] };
+                    group.statuses.push(entry);
+                    byNode.set(entry.id, group);
+                });
+                let shown = 0;
+                byNode.forEach(function (group) {
+                    const variants = new Set(group.statuses.map(function (entry) {
+                        return JSON.stringify([entry.status.fill || "", entry.status.shape || "", entry.status.text || ""]);
+                    }));
+                    if (!selected && variants.size < 2) return;
+                    shown++;
+                    const container = $('<div class="redkern-cdbg-group"></div>').appendTo(body);
+                    $("<b></b>").text(group.node.name || group.node.id).appendTo(container);
+                    group.statuses.sort(function (a, b) { return a.pod.localeCompare(b.pod); }).forEach(function (entry) {
+                        const status = entry.status;
+                        $('<div class="redkern-cdbg-entry"></div>')
+                            .text(entry.pod + " · " + [status.fill, status.shape, status.text].filter(Boolean).join(" · "))
+                            .appendTo(container);
+                    });
+                });
+                if (!shown) showMessage(selected ? t("noNodeStatuses") : t("noDifferingStatuses"));
+            }
+
+            function renderLogs() {
+                if (renderedMode !== "log") {
+                    body.empty();
+                    nodeRows.clear();
+                    renderedMode = "log";
+                    logNotice = $('<div class="redkern-cdbg-message" role="status"></div>').appendTo(body);
+                    $('<input type="text" class="redkern-cdbg-log-filter">')
+                        .attr("placeholder", t("logPodFilter"))
+                        .attr("aria-label", t("logPodFilter"))
+                        .val(logPodFilter)
+                        .on("input", function (event) {
+                            logPodFilter = event.target.value;
+                            renderLogs();
+                        }).appendTo(body);
+                    logEntries = $("<div></div>").appendTo(body);
+                }
+                logNotice.text(t(snapshot.logsTruncated ? "logsTruncated" : "logsLimitation"));
+                logEntries.empty();
+                const logs = snapshot.logs.filter(function (entry) {
+                    return !logPodFilter || entry.pod.toLowerCase().includes(logPodFilter.toLowerCase());
+                });
+                if (!logs.length) {
+                    $('<div class="redkern-cdbg-message"></div>').text(t("noLogs")).appendTo(logEntries);
+                    return;
+                }
+                logs.forEach(function (entry) {
+                    const row = $('<div class="redkern-cdbg-entry"></div>').appendTo(logEntries);
+                    const node = RED.nodes.node(entry.id);
+                    const label = node?.name || entry.id;
+                    const button = $('<button type="button" class="red-ui-button"></button>')
+                        .text(label).appendTo(row);
+                    if (node) button.on("click", function () { RED.view.reveal(entry.id); });
+                    else button.attr("disabled", "disabled");
+                    $('<div class="redkern-cdbg-meta"></div>')
+                        .text(entry.pod + " · " + entry.level + " · " + new Date(entry.timestamp).toLocaleString())
+                        .appendTo(row);
+                    $("<pre></pre>").text(entry.text).appendTo(row);
+                });
+            }
+
+            function render() {
+                if (!snapshot) return;
+                disableAll.toggle(RED.user.hasPermission("debug.write") && snapshot.debugNodes.length > 0);
+                softWarning.toggle(snapshot.softLimit.active);
+                softMessage.text(t("softLimitWarning", {
+                    nodes: snapshot.softLimit.nodes, nodeLimit: snapshot.softLimit.nodeLimit,
+                    rate: snapshot.softLimit.rate, rateLimit: snapshot.softLimit.rateLimit
+                }));
+                disableNoisiest.toggle(RED.user.hasPermission("debug.write") && snapshot.softLimit.noisiest.length > 0);
+                podButton.attr("aria-pressed", String(mode === "pod"));
+                nodeButton.attr("aria-pressed", String(mode === "node"));
+                statusButton.attr("aria-pressed", String(mode === "status"));
+                logButton.attr("aria-pressed", String(mode === "log"));
+                clearFilter.toggle(mode === "node" && Boolean(selectedNodeId));
+                if (mode === "node") renderNodes(snapshot);
+                else if (mode === "status") renderStatuses(snapshot);
+                else if (mode === "log") renderLogs();
+                else renderPods(snapshot);
+            }
+
+            function validSoftLimit(result) {
+                const limit = result?.softLimit;
+                if (!limit || typeof limit.active !== "boolean" ||
+                    !["nodes", "rate", "nodeLimit", "rateLimit"].every(function (key) {
+                        return Number.isSafeInteger(limit[key]) && limit[key] >= 0;
+                    }) || !Array.isArray(limit.noisiest) || limit.noisiest.length > 3 ||
+                    new Set(limit.noisiest).size !== limit.noisiest.length) return false;
+                const ids = new Set(result.debugNodes.map(function (node) { return node.id; }));
+                return limit.nodes === result.debugNodes.length && limit.noisiest.every(function (id) {
+                    return typeof id === "string" && ids.has(id);
+                });
+            }
+
+            function changeDebugState(ids, state, success, failure) {
+                $.ajax({
+                    url: "debug/" + (state ? "enable" : "disable"),
+                    method: "POST",
+                    data: { nodes: ids }
+                }).done(success).fail(function () {
+                    RED.notify(t("disableAllFailed"), "error");
+                    if (failure) failure();
+                });
+            }
+
+            function disableNodes(ids) {
+                changeDebugState(ids, false, function () {
+                    if (!active) return;
+                    const previousDirty = RED.nodes.dirty();
+                    const events = [];
+                    ids.forEach(function (id) {
+                        const node = RED.nodes.node(id);
+                        if (!node || node.type !== "debug") return;
+                        events.push({ t: "edit", node: node, changed: node.changed,
+                            changes: { active: node.active } });
+                        node.active = false;
+                        node.changed = true;
+                        node.dirty = true;
+                    });
+                    let disabled = true;
+                    RED.history.push({
+                        t: "multi", events: events, dirty: previousDirty,
+                        callback: function () {
+                            disabled = !disabled;
+                            changeDebugState(ids, !disabled, function () { load(); });
+                        }
+                    });
+                    RED.nodes.dirty(true);
+                    RED.view.redraw();
+                    disablePending = false;
+                    load();
+                }, function () { disablePending = false; });
+            }
+
+            disableAll.on("click", function () {
+                if (!active || disablePending || !RED.user.hasPermission("debug.write")) return;
+                disablePending = true;
+                $.getJSON(SNAPSHOT_URL).done(function (result) {
+                    if (!active) return;
+                    if (!result || result.role !== "master" || !Array.isArray(result.debugNodes) ||
+                        !Array.isArray(result.nodeStatuses) ||
+                        result.nodeStatuses.some(function (entry) {
+                            return !entry || typeof entry.id !== "string" || typeof entry.pod !== "string" ||
+                                !entry.status || typeof entry.status !== "object";
+                        }) ||
+                        result.debugNodes.some(function (node) { return !node || typeof node.id !== "string"; })) {
+                        disablePending = false;
+                        RED.notify(t("loadFailed"), "error");
+                        return;
+                    }
+                    const ids = result.debugNodes.map(function (node) { return node.id; });
+                    if (!ids.length) {
+                        disablePending = false;
+                        load();
+                        return;
+                    }
+                    const confirmation = RED.notify(t("disableAllConfirm", { count: ids.length }), {
+                        modal: true, fixed: true, buttons: [
+                            { text: RED._("common.label.cancel"), click: function () {
+                                confirmation.close();
+                                disablePending = false;
+                            } },
+                            { text: t("disableAll"), class: "primary", click: function () {
+                                confirmation.close();
+                                if (active) disableNodes(ids);
+                            } }
+                        ]
+                    });
+                }).fail(function () {
+                    disablePending = false;
+                    RED.notify(t("loadFailed"), "error");
+                });
+            });
+
+            disableNoisiest.on("click", function () {
+                if (!active || disablePending || !RED.user.hasPermission("debug.write")) return;
+                disablePending = true;
+                $.getJSON(SNAPSHOT_URL).done(function (result) {
+                    if (!active) return;
+                    if (!result || result.role !== "master" || !Array.isArray(result.debugNodes) ||
+                        result.debugNodes.some(function (node) { return !node || typeof node.id !== "string"; }) ||
+                        !validSoftLimit(result)) {
+                        disablePending = false;
+                        RED.notify(t("loadFailed"), "error");
+                        return;
+                    }
+                    if (!result.softLimit.active || !result.softLimit.noisiest.length) {
+                        disablePending = false;
+                        load();
+                        return;
+                    }
+                    disableNodes(result.softLimit.noisiest);
+                }).fail(function () {
+                    disablePending = false;
+                    RED.notify(t("loadFailed"), "error");
+                });
+            });
+
+            function onDebug(_topic, message) {
+                if (!snapshot || !message || typeof message.id !== "string" ||
+                    message.level != null || message.redkernCdbgKind === "dropped") return;
+                const node = activeNodes.get(message.id);
+                if (!node && RED.nodes.node(message.id)?.type !== "debug") return;
+                let group = groups.get(message.id);
+                if (!group) {
+                    group = { activation: node ? node.activation : null, messages: [], version: 0 };
+                    groups.set(message.id, group);
+                }
+                const now = Math.floor(performance.now());
+                group.lastSeen = now;
+                group.version++;
+                let value = message.msg;
+                if (typeof value !== "string") value = JSON.stringify(value);
+                group.messages.push({ pod: message.redkernCdbgPod || snapshot.masterPod || t("unknownPod"), value: String(value) });
+                if (group.messages.length > 100) group.messages.shift();
+                if (!node && !pendingRefreshTimer) {
+                    pendingRefreshTimer = setTimeout(function () { pendingRefreshTimer = null; load(); }, 200);
+                }
+                if (mode === "node" && !renderTimer) {
+                    renderTimer = setTimeout(function () { renderTimer = null; render(); }, 250);
+                }
+            }
+
+            function load() {
+                if (!active) return;
+                if (loading) {
+                    reloadRequested = true;
+                    return;
+                }
+                loading = true;
+                $.getJSON(SNAPSHOT_URL)
+                    .done(function (result) {
+                        if (!active || reloadRequested) return;
+                        if (!result || result.role !== "master" || !Array.isArray(result.debugNodes) ||
+                            !Array.isArray(result.heat) || result.heat.length !== 2 ||
+                            !Array.isArray(result.logs) || typeof result.logsTruncated !== "boolean" ||
+                            result.logs.some(function (entry) {
+                                return !entry || typeof entry.id !== "string" || typeof entry.pod !== "string" ||
+                                    !["warn", "error"].includes(entry.level) ||
+                                    !Number.isSafeInteger(entry.timestamp) || entry.timestamp < 0 ||
+                                    typeof entry.text !== "string";
+                            }) ||
+                            !result.heat.every(Number.isSafeInteger) || result.heat[0] < 0 ||
+                            result.heat[0] >= result.heat[1] || result.debugNodes.some(function (node) {
+                                return !node || typeof node.id !== "string" || typeof node.name !== "string" ||
+                                    !Number.isSafeInteger(node.messagesPerMinute) || node.messagesPerMinute < 0;
+                            }) || !validSoftLimit(result)) {
+                            snapshot = undefined;
+                            activeNodes.clear();
+                            groups.clear();
+                            expanded.clear();
+                            disableAll.hide();
+                            softWarning.hide();
+                            autoOffWarning.hide();
+                            showMessage(result && result.role !== "master" ? t("masterOnly") : t("loadFailed"));
+                            RED.view.redraw();
+                            return;
+                        }
+                        const current = new Map(result.debugNodes.map(function (node) { return [node.id, node]; }));
+                        groups.forEach(function (group, id) {
+                            const node = current.get(id);
+                            if (group.activation === null && node) {
+                                group.activation = node.activation;
+                            } else if ((!node && (group.activation !== null || performance.now() - group.lastSeen > 5000)) ||
+                                (node && node.activation !== group.activation)) {
+                                groups.delete(id);
+                                expanded.delete(id);
+                            }
+                        });
+                        snapshot = result;
+                        activeNodes = current;
+                        autoOffWarning.toggle(true);
+                        if (selectedNodeId && !current.has(selectedNodeId)) selectedNodeId = undefined;
+                        render();
+                        syncBadges();
+                        RED.view.redraw();
+                        postViewer();
+                        if (!heartbeatTimer) heartbeatTimer = setInterval(postViewer, 10000);
+                        if (!refreshTimer) refreshTimer = setInterval(load, 5000);
+                    })
+                    .fail(function (xhr) {
+                        if (!active || reloadRequested) return;
+                        snapshot = undefined;
+                        activeNodes.clear();
+                        groups.clear();
+                        expanded.clear();
+                        disableAll.hide();
+                        softWarning.hide();
+                        autoOffWarning.hide();
+                        RED.view.redraw();
+                        if (xhr.status === 401 || xhr.status === 403) showMessage(t("permissionRequired"));
+                        else if (xhr.status === 404) showMessage(t("adminAuthRequired"));
+                        else showMessage(t("loadFailed"));
+                    })
+                    .always(function () {
+                        loading = false;
+                        if (reloadRequested && active) {
+                            reloadRequested = false;
+                            load();
+                        }
+                    });
+            }
+
+            podButton.on("click", function () { mode = "pod"; render(); });
+            nodeButton.on("click", function () { mode = "node"; render(); });
+            statusButton.on("click", function () { mode = "status"; render(); });
+            logButton.on("click", function () { mode = "log"; render(); });
+            clearFilter.on("click", function () { selectedNodeId = undefined; render(); });
+            function onSelectionChanged() { if (mode === "status") render(); }
+            RED.events.on("view:selection-changed", onSelectionChanged);
+            RED.events.on("workspace:change", onSelectionChanged);
+            refresh.on("click", load);
+            RED.comms.subscribe("debug", onDebug);
+            load();
+            window.addEventListener("beforeunload", function () {
+                active = false;
+                RED.comms.unsubscribe("debug", onDebug);
+                RED.events.off("view:selection-changed", onSelectionChanged);
+                RED.events.off("workspace:change", onSelectionChanged);
+                RED.view.annotations.unregister("redkern-cdbg-heat");
+                badges.clear();
+                groups.clear();
+                clearInterval(heartbeatTimer);
+                clearInterval(refreshTimer);
+                clearTimeout(renderTimer);
+                clearTimeout(pendingRefreshTimer);
+            }, { once: true });
+        }
+    });
+})();
+</script>

@@ -1,0 +1,73 @@
+{
+  "name": "@redkern/node-red-cluster-debug",
+  "version": "1.0.0-alpha.1",
+  "description": "Cluster-wide Node-RED debug relay for Redis-backed deployments",
+  "author": "redkern",
+  "license": "Apache-2.0",
+  "keywords": [
+    "node-red",
+    "node-red-plugin",
+    "cluster",
+    "debug",
+    "redkern"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/redkern/node-red-cluster-debug.git"
+  },
+  "bugs": {
+    "url": "https://github.com/redkern/node-red-cluster-debug/issues"
+  },
+  "homepage": "https://github.com/redkern/node-red-cluster-debug#readme",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "redkern": {
+    "reqPrefix": "CDB"
+  },
+  "type": "commonjs",
+  "main": "./plugin.js",
+  "exports": {
+    ".": "./plugin.js",
+    "./testing": "./testing.js",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": "^22 || ^24 || >=26"
+  },
+  "node-red": {
+    "version": ">=4.1.0 <6.0.0",
+    "plugins": {
+      "redkern-cluster-debug": "plugin.js"
+    }
+  },
+  "files": [
+    "plugin.js",
+    "plugin.html",
+    "lib/",
+    "locales/",
+    "testing.js",
+    "docs/",
+    "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --unhandled-rejections=strict --test test/unit/*.test.js",
+    "test:integration": "node --unhandled-rejections=strict --test test/integration/*.test.js",
+    "bench": "node --unhandled-rejections=strict scripts/bench.js",
+    "verify:requirements": "node scripts/check-req-ids.js",
+    "check:editor": "node scripts/check-editor.js",
+    "check:node-red": "npx --yes --package=node-red-dev@0.1.6 node-red-dev validate --path .",
+    "check": "npm run verify:requirements && npm run check:editor && npm test && npm run check:node-red"
+  },
+  "dependencies": {
+    "@redkern/node-red-kit": "^1.5.1",
+    "ioredis": "^6.1.1"
+  },
+  "devDependencies": {
+    "node-red": "^5.0.9"
+  }
+}
